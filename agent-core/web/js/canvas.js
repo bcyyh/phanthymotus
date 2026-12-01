@@ -1108,20 +1108,27 @@ async function _clearCanvas() {
 
 // ── Card rendering ────────────────────────────────────────────────────────────
 
-function _bindActionFields(el, schema) {
+function _bindActionFields(el, schema, previewAction) {
   // x-action-params: 根据选中的 action 动态显隐参数字段
   const actionParams = schema?.['x-action-params'];
-  if (actionParams) {
+  if (actionParams || previewAction) {
     const actionSelect = el.querySelector('.canvas-field-input[data-key="action"]');
     if (actionSelect) {
+      const executeBtn = previewAction && el.querySelector('.canvas-exec-btn');
+      const viewBtn = previewAction && el.querySelector('.canvas-view-btn');
       const _applyActionParams = () => {
         const selected = actionSelect.value;
-        const paramKeys = actionParams[selected]?.params || [];
-        el.querySelectorAll('.canvas-field').forEach(field => {
+        const paramKeys = actionParams?.[selected]?.params || [];
+        if (actionParams) el.querySelectorAll('.canvas-field').forEach(field => {
           const key = field.querySelector('.canvas-field-input')?.dataset?.key;
           if (!key || key === 'action') return;
           field.style.display = paramKeys.includes(key) ? '' : 'none';
         });
+        if (executeBtn && viewBtn) {
+          const previewSelected = selected === previewAction;
+          executeBtn.style.display = previewSelected ? 'none' : '';
+          viewBtn.style.display = previewSelected ? '' : 'none';
+        }
         // Showing/hiding fields changes the card's height, which moves every
         // port on it. The card ResizeObserver (_syncGeometryObservers) now
         // covers this, but ask explicitly too so the behaviour does not
@@ -1231,6 +1238,8 @@ function _buildCardEl({ id, mcpId, toolName, driverName, x, y, topicIn: savedTop
     const sensorActions = _actionVals(sensorActionDef).filter(action => !_SENSOR_SYS_ACTIONS.has(action));
     const hasSensorActions = sensorActions.length > 0;
     const hasSensorStream = topicOut.length > 0;
+    const streamPreview = schema?.['x-stream-preview-action'];
+    const previewAction = hasSensorStream && sensorActions.includes(streamPreview) ? streamPreview : null;
     const directAction = sensorActions.length === 1 && Object.keys(sensorProps).length === 1 ? sensorActions[0] : '';
     const executeLabel = (directAction && sensorActionDef.oneOf?.find(o => o.const === directAction)?.title) || '执行';
 
@@ -1292,7 +1301,7 @@ function _buildCardEl({ id, mcpId, toolName, driverName, x, y, topicIn: savedTop
         ${directAction ? `<input type="hidden" class="canvas-field-input" data-key="action" value="${_esc(directAction)}">` : ''}
         ${hasSensorActions || hasSensorStream ? `<div class="canvas-card-footer" style="padding:8px 10px">
           ${hasSensorActions ? `<button class="canvas-exec-btn${_projectRunning ? '' : ' locked'}">▶ ${_esc(executeLabel)}</button>` : ''}
-          ${hasSensorActions && hasSensorStream ? '<hr class="canvas-footer-divider">' : ''}
+          ${hasSensorActions && hasSensorStream && !previewAction ? '<hr class="canvas-footer-divider">' : ''}
           ${hasSensorStream ? '<button class="canvas-view-btn">📡 查看数据流</button>' : ''}
         </div>` : ''}
       </div>
@@ -1336,7 +1345,7 @@ function _buildCardEl({ id, mcpId, toolName, driverName, x, y, topicIn: savedTop
       _openTopicDetailFor(el, mcpId, topicOut);
     });
 
-    _bindActionFields(el, schema);
+    _bindActionFields(el, schema, previewAction);
 
     const sensorExecBtn = el.querySelector('.canvas-exec-btn');
     if (sensorExecBtn) {
