@@ -2031,8 +2031,13 @@ class Event:
             # task's whole duration, and the checks below only run between rounds.
             from peer.delegation import current_cancel_event as _cancel_ctx
             _cancel_token = _cancel_ctx.set(cancel_ev)
+            rule_run = ev.get('_card_trigger')
             try:
-                await self._one_turn(ev, cancel_event=cancel_ev, reconsider_event=reconsider_ev)
+                if rule_run is not None:
+                    from event.automation import execute
+                    await execute(self, rule_run, cancel_ev)
+                else:
+                    await self._one_turn(ev, cancel_event=cancel_ev, reconsider_event=reconsider_ev)
             except TurnCancelled:
                 print(f'[decision] turn cancelled by user message')
                 self._current_turn.append({
@@ -2070,7 +2075,7 @@ class Event:
                 # Bot 输入不进入共享历史，避免在后续人工 turn 中延迟执行。
                 # 这一轮跑的时候历史被清过，就不存：它属于被清掉的那段对话。
                 if (self._current_turn and not ev.get('_bot_channel_event')
-                        and turn_gen == self._history_gen):
+                        and rule_run is None and turn_gen == self._history_gen):
                     self._save_current_turn(ev)
                 elif turn_gen == self._history_gen:
                     # 进行中落过盘、却不进历史的 turn（Bot 输入）：把那一行删掉。以前它
@@ -2580,7 +2585,7 @@ class Event:
         return {s['name'] for s in self._get_bound_tool_schemas()}
 
     async def _one_turn(self, trigger_event: dict, cancel_event: asyncio.Event | None = None,
-                        reconsider_event: asyncio.Event | None = None):
+                        reconsider_event: asyncio.Event | None = None, *, automation=None):
         import time as _time
         from uuid import uuid4
         _turn_t0 = _time.perf_counter()
@@ -2599,10 +2604,10 @@ class Event:
 
         # 任务开始 → 开始计时。用 _start_countdown（"已在计时则不动"）而不是重新计：
         # 上一件事已经沉默了 20 秒的话，新任务不该把它再往后推一个完整间隔。
-        if not chat_only_turn:
+        if not chat_only_turn and automation is None:
             _on_task_started()
         global _last_turn_restricted
-        _last_turn_restricted = tool_restricted
+        _last_turn_restricted = tool_restricted or automation is not None
 
         # ── 主动播报的 turn 内状态 ──────────────────────────────────────────
         # 计时、上次汇报内容、定时器全是模块级的 —— 活会跨过 turn 边界继续跑，沉默也就
@@ -2668,7 +2673,8 @@ class Event:
         # 刚刚由自己排上的音频。见 _trigger_is_self_originated。
         # has_blocking_pendings 而不是 get_pending_actions：只有音乐在播时，没有任何
         # 东西需要打断，不该在每个用户 turn 上跑一遍清扫。
-        if (mcp_client.has_blocking_pendings() and not (chat_only_turn or bot_restricted)
+        if (automation is None and mcp_client.has_blocking_pendings()
+                and not (chat_only_turn or bot_restricted)
                 and not _trigger_is_self_originated(trigger_event)):
             # 一处调用，两条路都走。这里原本自己 fire 一次 hook，再在 else 分支调
             # _interrupt_active_outputs —— 那个函数里又 fire 一次，所以没有绑定时
@@ -2688,12 +2694,13 @@ class Event:
                 _sa_summary = ', '.join(f'{s.id}(P{s.priority}/{s.status})' for s in _sa_active[:5])
                 print(f'[decision] subagents: {_sa_summary}')
 
-        # 广播触发事件到前端
-        await push_event({
-            'type':    'trigger',
-            'mcp_id':  trigger_event.get('source', ''),
-            'payload': {'text': _activity_text(trigger_event.get('text', ''))},
-        })
+        # 自动规则的触发已在专用活动事件中展示。
+        if automation is None:
+            await push_event({
+                'type':    'trigger',
+                'mcp_id':  trigger_event.get('source', ''),
+                'payload': {'text': _activity_text(trigger_event.get('text', ''))},
+            })
 
         # 合并工具表：系统工具 + 画布上绑定的 MCP 工具（通过 executor connections）
         bound_schemas = self._get_bound_tool_schemas()
@@ -2701,7 +2708,11 @@ class Event:
         from event.desktop import search_configured
         if not search_configured():
             system_tools = [t for t in system_tools if t['schema']['name'] != 'WebSearch']
-        if chat_only_turn:
+        if automation is not None:
+            system_tools = [self._sys_tools['finish']]
+            bound_schemas = automation.schemas
+            self._bound_instance_ids = automation.instances
+        elif chat_only_turn:
             system_tools = [self._sys_tools['finish']]
             bound_schemas = [chat_only.REPLY_SCHEMA] if any(
                 s['name'] == chat_only.REPLY_TOOL for s in bound_schemas) else []
@@ -2722,13 +2733,16 @@ class Event:
         bound_tool_names = {s['name'] for s in bound_schemas}
 
         # ── 冻结 system message（turn 内复用，保证 prefix caching 命中）────
-        frozen_system = prompt_mod.build_system(mcp_client.registry, bound_tool_names)
+        if automation is None:
+            frozen_system = prompt_mod.build_system(mcp_client.registry, bound_tool_names)
+        else:
+            frozen_system = {'role': 'system', 'content': automation.instruction}
 
         finish_tool = 'finish'
         llm_cfg = config.main.get('event', {}).get('llm', {})
         max_rounds  = llm_cfg.get('max_rounds', 100)
         truncate_keep = llm_cfg.get('truncate_keep_rounds', 50)
-        absolute_max = max_rounds * 5  # 绝对上限防死循环
+        absolute_max = min(max_rounds, 12) if automation is not None else max_rounds * 5
         response    = None
         decisions   = []
         turn_messages = self._current_turn  # alias for brevity
@@ -2752,7 +2766,7 @@ class Event:
             if _no_output_retried or _turn_interacted or not text:
                 return False
             # 受限 turn 本来就不该播任何东西；没有播报通道时催也没用。
-            if tool_restricted or not _narration_enabled():
+            if automation is not None or tool_restricted or not _narration_enabled():
                 return False
             import hooks as _h
             if not _h.has_bindings('on_notify'):
@@ -2786,11 +2800,14 @@ class Event:
                 _compact_turn_messages(turn_messages, compact_keep_recent)
 
             # ── 构建分层 prompt ────────────────────────────────────────────
-            history = [] if bot_restricted else self._build_history()
+            history = [] if bot_restricted or automation is not None else self._build_history()
             # 本轮已产生的消息也要加入历史（多轮工具调用场景）
             current_history = history + _sanitize(_scrub(turn_messages))
 
-            if round_idx == 0:
+            if round_idx == 0 and automation is not None:
+                turn_messages.append({'role': 'user', 'content': trigger_event['text']})
+                messages = [frozen_system, *turn_messages]
+            elif round_idx == 0:
                 # 首轮：加入 L4 触发事件（含 L2 动态快照）
                 messages = prompt_mod.build(
                     system_msg    = frozen_system,
@@ -2913,7 +2930,8 @@ class Event:
                 print(f'[decision] {_bad} is not a tool name — the model repeated the '
                       f'MCP id; corrected before dispatch')
             turn_messages.append(response)
-            self._flush_current_turn(trigger_event)
+            if automation is None:
+                self._flush_current_turn(trigger_event)
             _flush_spans()
 
             # Log LLM response
@@ -2993,6 +3011,9 @@ class Event:
                     return {'id': call['id'], 'result':
                             f'Error: {name} 本轮不可用 —— 它所在的设备离线，或没有接到决策核心。'
                             f'没有执行。请只使用本轮工具列表里的工具。'}
+                if automation is not None and name != finish_tool:
+                    if not automation.permits(name, args):
+                        return {'id': call['id'], 'result': 'Action is unavailable for this event-triggered Skill.'}
                 # Set by either barrier branch below, when a barrier wait was cut short
                 # by reconsider_event rather than genuinely completing. Lets the caller
                 # tell "interrupted before it ever reached the device, still had made
@@ -3077,6 +3098,8 @@ class Event:
                         # yet) or just record it as not-dispatched.
                         result = _not_dispatched(name, _barrier_result)
                         _reconsidered = (_barrier_result.get('status') == 'reconsidering')
+                    elif automation is not None and (cancel_event.is_set() or not automation.permits(name, args)):
+                        result = 'Event trigger stopped before dispatch.'
                     else:
                         args['_trace_id'] = _trace_id
                         args['_cancel_event'] = cancel_event
@@ -3088,6 +3111,9 @@ class Event:
                             # channel_reply 是发到消息平台的字，不出声，不算。
                             collector.note_robot_speech(_utterance_text(args))
                         result = await mcp_client.call_tool(name, args)
+                        if automation is not None:
+                            from event.automation import settle_result
+                            result = await settle_result(result, cancel_event)
                         # interrupt hook 绑定的工具执行后：清 pending + 通知其他绑定方
                         if not _bar_needed and mcp_client.get_pending_actions():
                             import hooks as _hooks
@@ -3267,7 +3293,8 @@ class Event:
 
             # 工具结果已入列 —— 再落一次盘，这样历史 modal 里这一轮是完整的（调用 + 结果），
             # 而不是等整个 turn 结束才一起出现。
-            self._flush_current_turn(trigger_event)
+            if automation is None:
+                self._flush_current_turn(trigger_event)
             _flush_spans()
 
             # 本轮的交互状态要在 finish 检测**之前**就记上。`speak(...) + finish()` 同轮
@@ -3308,7 +3335,7 @@ class Event:
                 frozen_system = prompt_mod.build_system(mcp_client.registry, bound_tool_names)
 
             # ── Steering: 检查是否有用户消息需要注入 ─────────────────────────
-            steered = [] if chat_only_turn else await collector.drain_steering()
+            steered = [] if chat_only_turn or automation is not None else await collector.drain_steering()
             if steered:
                 deferred = [
                     sev for sev in steered
@@ -3360,7 +3387,7 @@ class Event:
             # 与其去枚举每一条"谁负责重新计时"（本次数出 4 条绕过监听的路径，说明枚举
             # 法不可靠），这里放一条不变式恢复：只要循环还在转，计时就不会凭空消失。
             # _start_countdown 的"已在计时则不动"保证它不会把正在跑的 deadline 往后推。
-            if not chat_only_turn and not _mouth_busy():
+            if not chat_only_turn and automation is None and not _mouth_busy():
                 _start_countdown()
 
             round_idx += 1
@@ -3412,3 +3439,4 @@ class Event:
                        'start_ts': _turn_start_ts, 'end_ts': _turn_end_ts})
         # 只提交尚未落盘的部分 —— 轮内已经提交过的不能再写一遍。
         _flush_spans()
+        return decisions

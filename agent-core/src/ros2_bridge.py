@@ -122,10 +122,10 @@ def stop() -> None:
     print('[ros2_bridge] stopped')
 
 
-def subscribe(mcp_id: str, topic: str, fmt: str, loop: asyncio.AbstractEventLoop, cb) -> None:
+def subscribe(mcp_id: str, topic: str, fmt: str, loop: asyncio.AbstractEventLoop, cb) -> bool:
     """订阅 topic；每收到一帧就在 loop 中 schedule cb(data: bytes, fmt: str)。"""
     if not _HAS_RCLPY or not _running:
-        return
+        return False
 
     # Always use the loop captured at start() — the caller's loop may not be running
     # when run_coroutine_threadsafe is called from the rclpy spin thread.
@@ -138,7 +138,7 @@ def subscribe(mcp_id: str, topic: str, fmt: str, loop: asyncio.AbstractEventLoop
     msg_type = _resolve_msg_type(fmt)
     if msg_type is None:
         print(f'[ros2_bridge] unsupported format {fmt!r} for topic {topic}', file=sys.stderr)
-        return
+        return False
 
     def _on_msg(msg):
         try:
@@ -158,6 +158,7 @@ def subscribe(mcp_id: str, topic: str, fmt: str, loop: asyncio.AbstractEventLoop
     if _executor:
         _executor.wake()
     print(f'[ros2_bridge] subscribed mcp_id={mcp_id} topic={topic}')
+    return True
 
 
 def unsubscribe(mcp_id: str) -> None:

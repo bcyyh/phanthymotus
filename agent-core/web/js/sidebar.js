@@ -1535,6 +1535,32 @@ export async function openInstanceConfigModal(mcpId, toolName, instanceId, confi
         errOpt.textContent = 'Failed to load channels';
         input.appendChild(errOpt);
       });
+    } else if (def.format === 'event-trigger-target') {
+      input = document.createElement('select');
+      input.className = 'tool-config-input';
+      input.dataset.key = key;
+      const saved = vals[key] || '';
+      input.add(new Option('选择动作或 Skill', ''));
+      if (saved) input.add(new Option('已保存的目标（待核对）', saved, true, true));
+      fetch('/api/mcp/agentcore/call', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({tool: 'event_trigger', arguments: {action: 'targets'}}),
+      }).then(async response => {
+        if (!response.ok) throw new Error('目标列表读取失败');
+        const {data} = await response.json();
+        input.length = 1;
+        for (const target of data?.targets || []) {
+          const kind = target.kind === 'skill' ? 'Skill' : 'Card';
+          input.add(new Option(kind + ' · ' + target.label, target.id));
+        }
+        if (saved && ![...input.options].some(option => option.value === saved)) {
+          input.add(new Option('已保存的目标当前不可用', saved));
+        }
+        input.value = saved;
+      }).catch(() => {
+        input.options[0].text = '目标列表读取失败';
+      });
     } else if (isDisplayOnly(def)) {
       // 只读展示，不挂 data-key —— 保存时按 [data-key] 收集，所以它不会进配置值
       input = makeQrField(key, def);

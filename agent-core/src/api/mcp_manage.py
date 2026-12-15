@@ -1068,6 +1068,9 @@ async def mcp_call_tool(mcp_id: str, req: MCPCallRequest,
 
     # ── Handle internal agentcore MCP (no HTTP transport) ──
     if mcp_id == 'agentcore':
+        if req.tool == 'event_trigger':
+            from event_trigger import handle
+            return {'code': 200, 'data': await handle(req.arguments)}
         # remote_mic and remote_message — simple internal tools
         if req.tool == 'remote_mic':
             action = req.arguments.get('action', 'start')

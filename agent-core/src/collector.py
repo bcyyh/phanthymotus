@@ -405,6 +405,16 @@ def defer_priority(events: list[dict]) -> None:
     _priority_pending.extend(events)
 
 
+def submit_card_trigger(run) -> bool:
+    """Enqueue a local, typed rule match as its own turn, without steering user turns."""
+    try:
+        _output.put_nowait({'source': 'event_trigger', 'text': '', 'ts': run.evidence['ts'],
+                            '_card_trigger': run})
+    except asyncio.QueueFull:
+        return False
+    return True
+
+
 async def next_trigger() -> dict:
     """阻塞等待下一批 P>0 事件（main agent 消费端）。"""
     # Fallback: 每次等待前再检查一次 pending 队列，防止遗漏

@@ -1,3 +1,4 @@
+import { summarizeEvent } from './activity-summary.js';
 /**
  * dashboard.js — Main dashboard view.
  * Manages skill sidebar, renderer selection, and activity log.
@@ -553,6 +554,7 @@ function appendActivityEntry(event) {
 }
 
 function summarize(event) {
+  if (event.type === 'event_trigger') return summarizeEvent(event);
   const p = event.payload || {};
   switch (event.type) {
     case 'mcp_call':      return `${p.tool || ''}(${truncate(JSON.stringify(p.args || {}), 80)})`;

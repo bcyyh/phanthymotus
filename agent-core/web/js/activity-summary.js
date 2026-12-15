@@ -3,10 +3,12 @@
  *
  * Split out of activity-log.js, which cannot be imported under `node --test`:
  * it pulls in mobile.js and from there the whole renderer tree (three.js). This
- * file imports nothing, so every row type can be covered by a test — which is
+ * module can be tested without loading the UI — which is
  * the point, because a wrong branch here is invisible in review and shows up as
  * a row of raw JSON on a robot.
  */
+
+import { escapeHtml } from './renderers/json-util.js';
 
 export function summarizeEvent(event) {
   const p = event.payload || {};
@@ -40,6 +42,14 @@ export function summarizeEvent(event) {
       return `⚖ ${label}（${by}）"${_trunc(p.text || '', 120)}"${who}${p.reason ? ` — ${p.reason}` : ''}`;
     }
     case 'trigger':        return p.text || _trunc(JSON.stringify(p), 400);
+    case 'event_trigger': {
+      const statuses = {queued: '已触发', running: '执行中', completed: '已取得回执',
+        failed: '执行失败', unconfirmed: '结果未确认', cancelled: '已取消'};
+      const receipt = p.receipts?.find(item => item.file_path) || p;
+      const detail = receipt.file_path || p.message || p.error || p.receipts?.[0]?.error;
+      return escapeHtml([statuses[p.status] || p.status, p.field + ' = ' + JSON.stringify(p.value),
+        p.target, detail].filter(Boolean).join(' · '));
+    }
     // 停止的第 2 段。逐项和汇总都进活动流,因为工具条上那个芯片会被收起、页面会被
     // 刷新,而「有一台设备没停下来」之后排查时只剩这里能找到。
     case 'project_stop_begin':

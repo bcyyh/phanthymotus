@@ -94,6 +94,7 @@ async def _auto_ping_all_mcps():
 def _register_core_mcp(silent=False):
     """Register agent-core itself as an MCP with decision_core tool."""
     import api.mcp_manage as mcp_mgr
+    from event_trigger import TOOL as EVENT_TRIGGER_TOOL
 
     CORE_MCP_ID = 'agentcore'
     existing = mcp_mgr._get_mcp_list()
@@ -110,6 +111,7 @@ def _register_core_mcp(silent=False):
         'category': 'controller',
         'online': True,
         'tools': [
+            EVENT_TRIGGER_TOOL,
             {
                 'name': 'decision_core',
                 'type': 'controller',
